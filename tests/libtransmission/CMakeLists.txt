@@ -71,6 +71,13 @@ target_sources(libtransmission-test
         web-test.cc
         web-utils-test.cc)
 
+# Replaces miniupnpc's functions with fakes, which a Windows DLL's import library doesn't allow.
+if(NOT WIN32)
+    target_sources(libtransmission-test
+        PRIVATE
+            port-forwarding-upnp-test.cc)
+endif()
+
 if(APPLE)
     target_sources(libtransmission-test
         PRIVATE
@@ -96,6 +103,7 @@ target_link_libraries(libtransmission-test
         dht::dht
         transmission::fmt-header-only
         libevent::core
+        miniupnpc::miniupnpc
         WideInteger::WideInteger)
 
 tr_setup_gtest_target(libtransmission-test "LT.")

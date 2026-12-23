@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <future>
 #include <optional>
 #include <string>
@@ -27,7 +28,7 @@
 #include "libtransmission/string-utils.h"
 #include "libtransmission/tr-assert.h"
 #include "libtransmission/types.h"
-#include "libtransmission/utils.h" // for _(), tr_strerror()
+#include "libtransmission/utils.h" // for _(), tr_strerror(), tr_time()
 
 #ifndef MINIUPNPC_API_VERSION
 #error miniupnpc >= 1.7 is required
@@ -43,6 +44,9 @@ enum class UpnpState : uint8_t
     WillMap, // next action is UPNP_AddPortMapping()
     WillUnmap // next action is UPNP_DeletePortMapping()
 };
+
+// How long to wait after a failure before looking for a router again.
+auto constexpr RetryIntervalSecs = time_t{ 60 };
 } // namespace
 
 struct tr_upnp
@@ -68,6 +72,15 @@ struct tr_upnp
     std::string lanaddr;
     bool isMapped = false;
     UpnpState state = UpnpState::WillDiscover;
+
+    // Earliest time to act on UpnpState::WillDiscover.
+    time_t discover_at = 0;
+
+    void retry_discovery_later()
+    {
+        state = UpnpState::WillDiscover;
+        discover_at = tr_time() + RetryIntervalSecs;
+    }
 
     // Used to return the results of upnpDiscover() from a worker thread
     // to be processed without blocking in tr_upnpPulse().
@@ -242,7 +255,7 @@ tr_port_forwarding_state tr_upnpPulse(
     bool do_port_check,
     std::string bindaddr)
 {
-    if (is_enabled && handle->state == UpnpState::WillDiscover)
+    if (is_enabled && handle->state == UpnpState::WillDiscover && tr_time() >= handle->discover_at)
     {
         TR_ASSERT(!handle->discover_future);
 
@@ -279,7 +292,7 @@ tr_port_forwarding_state tr_upnpPulse(
         }
         else
         {
-            handle->state = UpnpState::WillDiscover;
+            handle->retry_discovery_later();
             tr_logAddDebug(fmt::format("UPNP_GetValidIGD failed: {} ({})", tr_strerror(errno), errno));
             tr_logAddDebug("If your router supports UPnP, please make sure UPnP is enabled!");
         }
@@ -361,14 +374,16 @@ tr_port_forwarding_state tr_upnpPulse(
                     fmt::arg("advertised_port", advertised_port.host())));
             handle->advertised_port = advertised_port;
             handle->local_port = local_port;
+            handle->state = UpnpState::Idle;
         }
         else
         {
             tr_logAddInfo(_("If your router supports UPnP, please make sure UPnP is enabled!"));
             handle->advertised_port = {};
             handle->local_port = {};
+            // A router's control URL can change when it reboots, so don't reuse this one.
+            handle->retry_discovery_later();
         }
-        handle->state = UpnpState::Idle;
     }
 
     return port_fwd_state(handle->state, handle->isMapped);
